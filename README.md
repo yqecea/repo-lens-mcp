@@ -219,10 +219,22 @@ npm run demo
 The committed transcript is [`demo/transcript.md`](demo/transcript.md). It is raw output
 from a real stdio MCP session against this repository — no hand-written results. Because
 the transcript includes `git_info` output, re-run `npm run demo` to refresh the commit SHA
-after new commits. The `eval_metrics` demo reads
-[`examples/sample-eval-report.json`](examples/sample-eval-report.json), a small synthetic
-report kept only to exercise the reader; its numbers are not benchmark results of this
-project.
+after new commits (the committed transcript was generated from commit `4380179`). The
+`eval_metrics` demo reads [`examples/sample-eval-report.json`](examples/sample-eval-report.json),
+a small synthetic report kept only to exercise the reader; its numbers are not benchmark
+results of this project.
+
+Example excerpt from the committed transcript (path-jail check):
+
+```text
+### read_file (path-jail check, expected error)
+
+Arguments: `{"path":"../etc/passwd"}`
+
+isError: `true`
+
+E_OUTSIDE_ROOT: path escapes repository root: ../etc/passwd
+```
 
 ## Tests and CI
 
