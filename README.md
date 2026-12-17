@@ -296,6 +296,17 @@ pull request.
 - **Not production infrastructure.** It is a focused, tested reference implementation of
   an MCP server, not a hosted service.
 
+## Status
+
+`v0.1.0` — focused reference implementation of a local, read-only MCP server, not a hosted service. Not published to npm; run it from GitHub with `npx` or from a local clone. CI is green on Node 22 and 24, and the current tree has 65 Vitest tests plus the committed stdio demo transcript.
+
+## Links
+
+- Repository: <https://github.com/yqecea/repo-lens-mcp>
+- Raw demo transcript: [`demo/transcript.md`](demo/transcript.md)
+- CI workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+- Issues: <https://github.com/yqecea/repo-lens-mcp/issues>
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
