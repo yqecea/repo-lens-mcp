@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
 import type { ServerConfig } from "../config.js";
-import { isBinary, resolveInRoot, ToolError } from "../safety.js";
+import { fsErrorToToolError, isBinary, resolveInRoot, ToolError } from "../safety.js";
 
 export interface MetricEntry {
   name: string;
@@ -53,6 +53,8 @@ function flattenObject(
       value.forEach((item, index) => {
         if (typeof item === "number" && Number.isFinite(item)) {
           out.push({ name: `${name}.${index}`, value: item });
+        } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+          flattenObject(item as Record<string, unknown>, `${name}.${index}`, depth + 1, out);
         }
       });
     }
@@ -92,17 +94,23 @@ export function loadEvalMetrics(
 ): EvalMetricsResult {
   const file = opts.file ?? "eval-metrics.json";
   const { abs, rel } = resolveInRoot(cfg.root, file);
-  const st = statSync(abs);
-  if (st.isDirectory()) {
-    throw new ToolError("E_BAD_INPUT", `path is a directory: ${rel}`);
+  let st: Stats;
+  let buf: Buffer;
+  try {
+    st = statSync(abs);
+    if (st.isDirectory()) {
+      throw new ToolError("E_BAD_INPUT", `path is a directory: ${rel}`);
+    }
+    if (st.size > cfg.limits.maxReadFileBytes) {
+      throw new ToolError(
+        "E_TOO_LARGE",
+        `file is ${st.size} bytes (limit ${cfg.limits.maxReadFileBytes}): ${rel}`,
+      );
+    }
+    buf = readFileSync(abs);
+  } catch (err) {
+    throw fsErrorToToolError(err, rel);
   }
-  if (st.size > cfg.limits.maxReadFileBytes) {
-    throw new ToolError(
-      "E_TOO_LARGE",
-      `file is ${st.size} bytes (limit ${cfg.limits.maxReadFileBytes}): ${rel}`,
-    );
-  }
-  const buf = readFileSync(abs);
   if (isBinary(buf)) {
     throw new ToolError("E_BINARY", `file looks binary: ${rel}`);
   }
@@ -134,4 +142,22 @@ export function loadEvalMetrics(
     metrics,
     truncated: metrics.length < totalMetrics,
   };
+}
+
+/** Trim the metrics list (setting truncated=true) until the pretty JSON fits maxOutputBytes. */
+export function enforceMetricsBudget(
+  cfg: ServerConfig,
+  result: EvalMetricsResult,
+): EvalMetricsResult {
+  const fits = (candidate: EvalMetricsResult): boolean =>
+    Buffer.byteLength(JSON.stringify(candidate, null, 2), "utf8") <= cfg.maxOutputBytes;
+
+  if (fits(result)) return result;
+
+  let metrics = [...result.metrics];
+  const base: EvalMetricsResult = { ...result, metrics, truncated: true };
+  while (metrics.length > 0 && !fits({ ...base, metrics })) {
+    metrics = metrics.slice(0, -1);
+  }
+  return { ...base, metrics };
 }

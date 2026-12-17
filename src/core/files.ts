@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
 import type { ServerConfig } from "../config.js";
-import { isBinary, resolveInRoot, ToolError, truncateUtf8 } from "../safety.js";
+import { fitJsonString, fsErrorToToolError, isBinary, resolveInRoot, ToolError } from "../safety.js";
 
 export interface ReadFileResult {
   path: string;
@@ -19,18 +19,23 @@ export function readFileSlice(
   endLine?: number,
 ): ReadFileResult {
   const { abs, rel } = resolveInRoot(cfg.root, relPath);
-  const st = statSync(abs);
-  if (st.isDirectory()) {
-    throw new ToolError("E_BAD_INPUT", `path is a directory: ${rel}`);
+  let st: Stats;
+  let buf: Buffer;
+  try {
+    st = statSync(abs);
+    if (st.isDirectory()) {
+      throw new ToolError("E_BAD_INPUT", `path is a directory: ${rel}`);
+    }
+    if (st.size > cfg.limits.maxReadFileBytes) {
+      throw new ToolError(
+        "E_TOO_LARGE",
+        `file is ${st.size} bytes (limit ${cfg.limits.maxReadFileBytes}): ${rel}`,
+      );
+    }
+    buf = readFileSync(abs);
+  } catch (err) {
+    throw fsErrorToToolError(err, rel);
   }
-  if (st.size > cfg.limits.maxReadFileBytes) {
-    throw new ToolError(
-      "E_TOO_LARGE",
-      `file is ${st.size} bytes (limit ${cfg.limits.maxReadFileBytes}): ${rel}`,
-    );
-  }
-
-  const buf = readFileSync(abs);
   if (isBinary(buf)) {
     throw new ToolError("E_BINARY", `file looks binary: ${rel}`);
   }
@@ -66,9 +71,10 @@ export function readFileSlice(
   let truncated = endLine !== undefined ? cappedEnd < endLine : cappedEnd < totalLines;
 
   let content = rawLines.slice(start - 1, cappedEnd).join("\n");
-  const byteBudget = Math.max(cfg.maxOutputBytes - 512, 256);
-  if (Buffer.byteLength(content, "utf8") > byteBudget) {
-    content = truncateUtf8(content, byteBudget);
+  const byteBudget = Math.max(cfg.maxOutputBytes - 400, 256);
+  const fitted = fitJsonString(content, byteBudget);
+  if (fitted.truncated) {
+    content = fitted.text;
     truncated = true;
   }
 

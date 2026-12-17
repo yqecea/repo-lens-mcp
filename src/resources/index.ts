@@ -1,12 +1,17 @@
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { ResourceTemplate, type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ServerConfig } from "../config.js";
 import { readFileSlice } from "../core/files.js";
-import { loadEvalMetrics } from "../core/metrics.js";
-import { repoSummary } from "../core/repo.js";
+import { enforceMetricsBudget, loadEvalMetrics } from "../core/metrics.js";
+import { repoSummary, type RepoSummary } from "../core/repo.js";
 import { walkFiles } from "../core/walk.js";
-import { isBinary, resolveInRoot, ToolError, truncateUtf8 } from "../safety.js";
+import {
+  fsErrorToToolError,
+  isBinary,
+  resolveInRoot,
+  ToolError,
+  truncateUtf8,
+} from "../safety.js";
 
 function safeDecode(value: string): string {
   try {
@@ -14,6 +19,25 @@ function safeDecode(value: string): string {
   } catch {
     return value;
   }
+}
+
+function enforceSummaryBudget(cfg: ServerConfig, summary: RepoSummary): RepoSummary {
+  const fits = (candidate: RepoSummary): boolean =>
+    Buffer.byteLength(JSON.stringify(candidate, null, 2), "utf8") <= cfg.maxOutputBytes;
+  if (fits(summary)) return summary;
+
+  const entries = Object.entries(summary.byExtension).sort((a, b) => b[1].bytes - a[1].bytes);
+  let kept: Record<string, { files: number; bytes: number }> = {};
+  for (const [ext, stats] of entries) {
+    const candidate: RepoSummary = {
+      ...summary,
+      byExtension: { ...kept, [ext]: stats },
+      truncated: true,
+    };
+    if (!fits(candidate)) break;
+    kept = candidate.byExtension;
+  }
+  return { ...summary, byExtension: kept, truncated: true };
 }
 
 export function registerResources(server: McpServer, cfg: ServerConfig): void {
@@ -27,7 +51,7 @@ export function registerResources(server: McpServer, cfg: ServerConfig): void {
       mimeType: "application/json",
     },
     async (uri) => {
-      const summary = repoSummary(cfg);
+      const summary = enforceSummaryBudget(cfg, repoSummary(cfg));
       return {
         contents: [
           {
@@ -61,16 +85,14 @@ export function registerResources(server: McpServer, cfg: ServerConfig): void {
             text = "README.md looks like a binary file.";
           } else {
             const raw = buf.toString("utf8");
-            const clipped = truncateUtf8(raw, cfg.maxOutputBytes);
+            const budget = Math.max(cfg.maxOutputBytes - 60, 256);
+            const clipped = truncateUtf8(raw, budget);
             text = clipped.length < raw.length ? `${clipped}\n\n[... truncated ...]` : raw;
           }
         }
       } catch (err) {
-        if (err instanceof ToolError) {
-          text = `README.md not available: ${err.code}: ${err.message}`;
-        } else {
-          throw err;
-        }
+        const toolErr = err instanceof ToolError ? err : fsErrorToToolError(err, "README.md");
+        text = `README.md not available: ${toolErr.code}: ${toolErr.message}`;
       }
       return {
         contents: [{ uri: uri.href, mimeType: "text/markdown", text }],
@@ -88,7 +110,7 @@ export function registerResources(server: McpServer, cfg: ServerConfig): void {
       mimeType: "application/json",
     },
     async (uri) => {
-      const payload = loadEvalMetrics(cfg, {});
+      const payload = enforceMetricsBudget(cfg, loadEvalMetrics(cfg, {}));
       return {
         contents: [
           {
@@ -145,9 +167,4 @@ export function registerResources(server: McpServer, cfg: ServerConfig): void {
       };
     },
   );
-}
-
-/** Utility used by tests to confirm ignored directories never appear. */
-export function listRepositoryFiles(cfg: ServerConfig): string[] {
-  return walkFiles(cfg).map((rel) => join(rel));
 }

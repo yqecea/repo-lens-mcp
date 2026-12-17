@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadConfig, resolveRoot, ConfigError } from "../src/config.js";
-import { isBinary, resolveInRoot, toPosix, ToolError, truncateUtf8 } from "../src/safety.js";
+import { isBinary, resolveInRoot, toPosix, ToolError, toolErrorResult, truncateUtf8 } from "../src/safety.js";
 import { cleanupRoot, makeFixtureRoot } from "./helpers.js";
 
 describe("safety: resolveInRoot", () => {
@@ -117,6 +117,13 @@ describe("safety helpers", () => {
 
   it("converts path separators to POSIX", () => {
     expect(toPosix("a/b/c")).toBe("a/b/c");
+  });
+
+  it("does not leak host paths or raw messages for unexpected tool errors", () => {
+    const errno = Object.assign(new Error("EACCES: open '/home/secret/file'"), { code: "EACCES" });
+    expect(toolErrorResult(errno).content[0]?.text).toBe("E_INTERNAL: filesystem error (EACCES)");
+    const generic = new Error("boom at /home/secret/file");
+    expect(toolErrorResult(generic).content[0]?.text).toBe("E_INTERNAL: unexpected server error");
   });
 });
 

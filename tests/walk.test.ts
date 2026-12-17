@@ -1,7 +1,7 @@
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { globToRegExp, matchesGlob, searchFiles, walkFiles } from "../src/core/walk.js";
+import { matchesGlob, searchFiles, walkFiles } from "../src/core/walk.js";
 import { cleanupRoot, makeConfig, makeFixtureRoot } from "./helpers.js";
 
 describe("walkFiles", () => {
@@ -59,9 +59,23 @@ describe("globs", () => {
     expect(matchesGlob("src/nested/x.ts", "src/*.ts")).toBe(false);
   });
 
-  it("escapes regex metacharacters in globs", () => {
-    expect(globToRegExp("a+b.ts").test("a+b.ts")).toBe(true);
-    expect(globToRegExp("a+b.ts").test("aab.ts")).toBe(false);
+  it("treats regex metacharacters in globs literally", () => {
+    expect(matchesGlob("a+b.ts", "a+b.ts")).toBe(true);
+    expect(matchesGlob("aab.ts", "a+b.ts")).toBe(false);
+  });
+
+  it("does not backtrack catastrophically on repeated globstar patterns", () => {
+    const glob = "**/".repeat(10) + "*.ts";
+    const target = "a/".repeat(20) + "x.tsX";
+    const started = Date.now();
+    expect(matchesGlob(target, glob)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(100);
+  });
+
+  it("matches globstar against zero segments", () => {
+    expect(matchesGlob("app.ts", "**/*.ts")).toBe(true);
+    expect(matchesGlob("app.ts", "src/**")).toBe(false);
+    expect(matchesGlob("src/app.ts", "src/**")).toBe(true);
   });
 });
 

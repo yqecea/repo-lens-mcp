@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ServerConfig } from "../config.js";
-import { loadEvalMetrics } from "../core/metrics.js";
+import { enforceMetricsBudget, loadEvalMetrics } from "../core/metrics.js";
 import { toolErrorResult, toolOkResult } from "../safety.js";
 
 const inputSchema = z.object({
@@ -57,16 +57,13 @@ export function registerEvalMetrics(server: McpServer, cfg: ServerConfig): void 
     },
     async (args) => {
       try {
-        let payload = loadEvalMetrics(cfg, {
+        const loaded = loadEvalMetrics(cfg, {
           file: args.file,
           metric: args.metric,
           limit: args.limit,
         });
-        let text = JSON.stringify(payload, null, 2);
-        while (Buffer.byteLength(text, "utf8") > cfg.maxOutputBytes && payload.metrics.length > 0) {
-          payload = { ...payload, metrics: payload.metrics.slice(0, -1), truncated: true };
-          text = JSON.stringify(payload, null, 2);
-        }
+        const payload = enforceMetricsBudget(cfg, loaded);
+        const text = JSON.stringify(payload, null, 2);
         return toolOkResult(payload, text);
       } catch (err) {
         return toolErrorResult(err);

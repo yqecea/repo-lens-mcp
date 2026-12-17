@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSlice } from "../src/core/files.js";
@@ -67,15 +67,42 @@ describe("readFileSlice", () => {
     }
   });
 
-  it("clips content to the byte budget", () => {
+  it("clips content to the byte budget even after JSON escaping", () => {
     const probeRoot = makeFixtureRoot();
     try {
       writeFileSync(join(probeRoot, "wide.txt"), `${"x".repeat(4000)}\nshort\n`);
       const cfg = makeConfig(probeRoot, { maxOutputBytes: 1024 });
       const result = readFileSlice(cfg, "wide.txt");
       expect(result.truncated).toBe(true);
-      expect(Buffer.byteLength(result.content, "utf8")).toBeLessThanOrEqual(512);
+      expect(Buffer.byteLength(JSON.stringify(result, null, 2), "utf8")).toBeLessThanOrEqual(1024);
+
+      writeFileSync(join(probeRoot, "quotes.txt"), '"'.repeat(30_000));
+      const quoted = readFileSlice(makeConfig(probeRoot), "quotes.txt");
+      expect(quoted.truncated).toBe(true);
+      expect(quoted.content.length).toBeLessThan(30_000);
+      expect(Buffer.byteLength(JSON.stringify(quoted, null, 2), "utf8")).toBeLessThanOrEqual(32_768);
     } finally {
+      cleanupRoot(probeRoot);
+    }
+  });
+
+  it("maps permission errors to E_PERMISSION without leaking the host path", () => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) return;
+    const probeRoot = makeFixtureRoot();
+    try {
+      const secret = join(probeRoot, "secret.txt");
+      writeFileSync(secret, "top secret\n");
+      chmodSync(secret, 0o000);
+      try {
+        readFileSlice(makeConfig(probeRoot), "secret.txt");
+        throw new Error("expected ToolError");
+      } catch (err) {
+        expect(err).toBeInstanceOf(ToolError);
+        expect((err as ToolError).code).toBe("E_PERMISSION");
+        expect((err as ToolError).message).not.toContain(probeRoot);
+      }
+    } finally {
+      chmodSync(join(probeRoot, "secret.txt"), 0o600);
       cleanupRoot(probeRoot);
     }
   });
