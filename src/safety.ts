@@ -30,6 +30,28 @@ export function toolOkResult(payload: object, text?: string): ToolOkResult {
   };
 }
 
+export function fsErrorToToolError(err: unknown, rel: string): ToolError {
+  if (err instanceof ToolError) return err;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  switch (code) {
+    case "EACCES":
+    case "EPERM":
+      return new ToolError("E_PERMISSION", `permission denied: ${rel}`);
+    case "ENOENT":
+    case "ENOTDIR":
+      return new ToolError("E_NOT_FOUND", `path not found: ${rel}`);
+    case "EISDIR":
+      return new ToolError("E_BAD_INPUT", `path is a directory: ${rel}`);
+    case "ELOOP":
+      return new ToolError("E_OUTSIDE_ROOT", `symlink loop rejected: ${rel}`);
+    default:
+      return new ToolError(
+        "E_INTERNAL",
+        `filesystem error while accessing ${rel}${code ? ` (${code})` : ""}`,
+      );
+  }
+}
+
 export function toolErrorResult(err: unknown): ToolErrorResult {
   if (err instanceof ToolError) {
     return {
@@ -37,10 +59,15 @@ export function toolErrorResult(err: unknown): ToolErrorResult {
       content: [{ type: "text", text: `${err.code}: ${err.message}` }],
     };
   }
-  const message = err instanceof Error ? err.message : String(err);
+  const code = (err as NodeJS.ErrnoException | null)?.code;
   return {
     isError: true,
-    content: [{ type: "text", text: `E_INTERNAL: ${message}` }],
+    content: [
+      {
+        type: "text",
+        text: code ? `E_INTERNAL: filesystem error (${code})` : "E_INTERNAL: unexpected server error",
+      },
+    ],
   };
 }
 
@@ -84,7 +111,7 @@ export function resolveInRoot(root: string, relPath: string): { abs: string; rel
     if (code === "ELOOP") {
       throw new ToolError("E_OUTSIDE_ROOT", `symlink loop rejected: ${relPath}`);
     }
-    throw err;
+    throw fsErrorToToolError(err, relPath);
   }
 
   ensureInside(root, real, relPath);
@@ -104,4 +131,26 @@ export function truncateUtf8(input: string, maxBytes: number): string {
   const buf = Buffer.from(input, "utf8");
   const decoded = new TextDecoder("utf-8", { fatal: false }).decode(buf.subarray(0, maxBytes));
   return decoded.replace(/\uFFFD+$/u, "");
+}
+
+/**
+ * Trim a string so its JSON-encoded form (quotes and escapes included) fits
+ * within budgetBytes. Used to keep serialized tool payloads under --max-bytes.
+ */
+export function fitJsonString(content: string, budgetBytes: number): { text: string; truncated: boolean } {
+  if (Buffer.byteLength(JSON.stringify(content), "utf8") <= budgetBytes) {
+    return { text: content, truncated: false };
+  }
+  let lo = 0;
+  let hi = content.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const bytes = Buffer.byteLength(JSON.stringify(content.slice(0, mid)), "utf8");
+    if (bytes <= budgetBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { text: content.slice(0, lo), truncated: true };
 }

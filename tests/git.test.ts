@@ -1,8 +1,8 @@
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { gitInfo } from "../src/core/git.js";
+import { enforceGitBudget, gitInfo } from "../src/core/git.js";
 import { ToolError } from "../src/safety.js";
 import { cleanupRoot, git, initGitRepo, makeConfig, makeFixtureRoot } from "./helpers.js";
 
@@ -107,5 +107,57 @@ describe("gitInfo", () => {
     expect(summary.commitCount).toBe(0);
     const log = gitInfo(makeConfig(root), { section: "log" });
     expect(log.commits).toEqual([]);
+  });
+
+  it("does not execute a repository-configured core.fsmonitor command", () => {
+    initGitRepo(root);
+    const marker = join(root, "fsmonitor-marker.txt");
+    git(root, "config", "core.fsmonitor", `sh -c 'echo executed > ${marker}'`);
+    const status = gitInfo(makeConfig(root), { section: "status" });
+    expect(status.dirty).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("keeps file names that contain an arrow intact", () => {
+    initGitRepo(root);
+    const weird = join(root, "a -> b.txt");
+    writeFileSync(weird, "first\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "Add arrow-named file");
+    appendFileSync(weird, "changed\n");
+    const status = gitInfo(makeConfig(root), { section: "status" });
+    expect(status.changedFiles).toEqual([{ status: "M", path: "a -> b.txt" }]);
+  });
+
+  it("reports a null branch on detached HEAD", () => {
+    initGitRepo(root);
+    git(root, "checkout", "-q", "--detach", "HEAD");
+    const summary = gitInfo(makeConfig(root));
+    expect(summary.branch).toBeNull();
+    expect(summary.head?.subject).toBe("Initial commit");
+    const branches = gitInfo(makeConfig(root), { section: "branches" });
+    expect(branches.current).toBeNull();
+    expect(branches.branches?.map((b) => b.name)).toEqual(["main"]);
+  });
+
+  it("enforces the output budget on log and status lists", () => {
+    initGitRepo(root);
+    for (let i = 1; i <= 15; i++) {
+      git(root, "commit", "--allow-empty", "-q", "-m", `Empty commit number ${i}`);
+    }
+    for (let i = 1; i <= 30; i++) {
+      writeFileSync(join(root, `untracked-file-with-a-long-name-${i}.txt`), "x\n");
+    }
+    const cfg = makeConfig(root, { maxOutputBytes: 1024 });
+
+    const log = enforceGitBudget(cfg, gitInfo(cfg, { section: "log", limit: 50 }));
+    expect(log.truncated).toBe(true);
+    expect((log.commits ?? []).length).toBeLessThan(15);
+    expect(Buffer.byteLength(JSON.stringify(log, null, 2), "utf8")).toBeLessThanOrEqual(1024);
+
+    const status = enforceGitBudget(cfg, gitInfo(cfg, { section: "status" }));
+    expect(status.truncated).toBe(true);
+    expect((status.changedFiles ?? []).length).toBeLessThan(30);
+    expect(Buffer.byteLength(JSON.stringify(status, null, 2), "utf8")).toBeLessThanOrEqual(1024);
   });
 });

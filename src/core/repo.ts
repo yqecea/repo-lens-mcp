@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ServerConfig } from "../config.js";
 import { gitInfo } from "../core/git.js";
 import { walkFiles } from "../core/walk.js";
@@ -10,6 +10,7 @@ export interface RepoSummary {
   bytes: number;
   byExtension: Record<string, { files: number; bytes: number }>;
   git: { branch: string | null; head: string | null; dirty: boolean } | null;
+  truncated?: boolean;
 }
 
 export function repoSummary(cfg: ServerConfig): RepoSummary {
@@ -46,6 +47,6 @@ export function repoSummary(cfg: ServerConfig): RepoSummary {
     git = null;
   }
 
-  const rootName = cfg.root.slice(cfg.root.lastIndexOf("/") + 1);
+  const rootName = basename(cfg.root) || cfg.root;
   return { name: rootName, files: files.length, bytes, byExtension, git };
 }

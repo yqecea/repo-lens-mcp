@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ServerConfig } from "../config.js";
-import { gitInfo } from "../core/git.js";
+import { gitInfo, enforceGitBudget } from "../core/git.js";
 import { toolErrorResult, toolOkResult } from "../safety.js";
 
 const inputSchema = z.object({
@@ -39,6 +39,7 @@ const outputSchema = z.object({
   branches: z
     .array(z.object({ name: z.string(), sha: z.string(), date: z.string() }))
     .optional(),
+  truncated: z.boolean().optional(),
 });
 
 export function registerGitInfo(server: McpServer, cfg: ServerConfig): void {
@@ -59,8 +60,17 @@ export function registerGitInfo(server: McpServer, cfg: ServerConfig): void {
     },
     async (args) => {
       try {
-        const payload = gitInfo(cfg, { section: args.section, limit: args.limit });
-        const text = JSON.stringify(payload, null, 2);
+        let payload = gitInfo(cfg, { section: args.section, limit: args.limit });
+        payload = enforceGitBudget(cfg, payload);
+        let text = JSON.stringify(payload, null, 2);
+        while (Buffer.byteLength(text, "utf8") > cfg.maxOutputBytes && payload.head?.subject) {
+          payload = {
+            ...payload,
+            head: { ...payload.head, subject: payload.head.subject.slice(0, 120) },
+            truncated: true,
+          };
+          text = JSON.stringify(payload, null, 2);
+        }
         return toolOkResult(payload, text);
       } catch (err) {
         return toolErrorResult(err);

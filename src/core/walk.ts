@@ -34,46 +34,75 @@ export function walkFiles(cfg: ServerConfig): string[] {
   return files;
 }
 
-export function globToRegExp(glob: string): RegExp {
-  const g = glob.replace(/\\/g, "/");
-  let out = "";
-  for (let i = 0; i < g.length; i++) {
-    const ch = g[i] as string;
-    if (ch === "*") {
-      if (g[i + 1] === "*") {
-        if (g[i + 2] === "/") {
-          out += "(?:.*/)?";
-          i += 2;
-        } else {
-          out += ".*";
-          i += 1;
-        }
-      } else {
-        out += "[^/]*";
-      }
-    } else if (ch === "?") {
-      out += "[^/]";
-    } else if ("\\^$.|+()[]{}".includes(ch)) {
-      out += `\\${ch}`;
+function matchSegment(pattern: string, segment: string): boolean {
+  let pi = 0;
+  let si = 0;
+  let starIndex = -1;
+  let starMatch = 0;
+  while (si < segment.length) {
+    if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === segment[si])) {
+      pi++;
+      si++;
+    } else if (pi < pattern.length && pattern[pi] === "*") {
+      starIndex = pi;
+      starMatch = si;
+      pi++;
+    } else if (starIndex !== -1) {
+      pi = starIndex + 1;
+      starMatch++;
+      si = starMatch;
     } else {
-      out += ch;
+      return false;
     }
   }
-  return new RegExp(`^${out}$`);
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
+}
+
+function matchSegments(patternSegments: string[], pathSegments: string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const width = pathSegments.length + 1;
+  const go = (pi: number, si: number): boolean => {
+    const key = pi * width + si;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+
+    let result: boolean;
+    if (pi === patternSegments.length) {
+      result = si === pathSegments.length;
+    } else if (patternSegments[pi] === "**") {
+      result = go(pi + 1, si) || (si < pathSegments.length && go(pi, si + 1));
+    } else if (si === pathSegments.length) {
+      result = false;
+    } else {
+      result =
+        matchSegment(patternSegments[pi] as string, pathSegments[si] as string) &&
+        go(pi + 1, si + 1);
+    }
+
+    memo.set(key, result);
+    return result;
+  };
+  return go(0, 0);
 }
 
 /**
- * Match a repository-relative POSIX path against a glob.
+ * Match a repository-relative POSIX path against a glob ("*", "**", "?").
+ * Uses a memoized segment matcher, so repeated "**" patterns stay linear-ish
+ * and cannot trigger regular-expression backtracking.
  * Patterns containing "/" match the full relative path; slash-less patterns
  * also match the file basename (so "*.ts" finds src/app.ts).
  */
 export function matchesGlob(relPath: string, glob?: string): boolean {
   if (!glob) return true;
-  const normalized = glob.replace(/\\/g, "/");
-  const re = globToRegExp(normalized);
-  if (normalized.includes("/")) return re.test(relPath);
-  const base = relPath.slice(relPath.lastIndexOf("/") + 1);
-  return re.test(relPath) || re.test(base);
+  const normalized = glob.replace(/\\/g, "/").replace(/^\/+/, "");
+  const patternSegments = normalized.split("/");
+  const pathSegments = relPath.split("/");
+  if (normalized.includes("/")) {
+    return matchSegments(patternSegments, pathSegments);
+  }
+  const basename = pathSegments[pathSegments.length - 1] as string;
+  return matchSegments(patternSegments, [basename]) || matchSegments(patternSegments, pathSegments);
 }
 
 export interface SearchMatch {

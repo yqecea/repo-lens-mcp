@@ -32,6 +32,7 @@ export interface GitInfoResult {
   commits?: GitCommit[];
   current?: string | null;
   branches?: GitBranch[];
+  truncated?: boolean;
 }
 
 const FIELD_SEP = "\x1f";
@@ -39,18 +40,32 @@ const LOG_FORMAT = `%h${FIELD_SEP}%s${FIELD_SEP}%an${FIELD_SEP}%aI`;
 
 function runGit(cfg: ServerConfig, args: string[]): string {
   try {
-    return execFileSync("git", ["-C", cfg.root, "--no-pager", ...args], {
-      encoding: "utf8",
-      timeout: 5000,
-      maxBuffer: 1024 * 1024,
-      env: {
-        ...process.env,
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_TERMINAL_PROMPT: "0",
-        LC_ALL: "C",
+    return execFileSync(
+      "git",
+      [
+        "-C",
+        cfg.root,
+        "--no-pager",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        maxBuffer: 1024 * 1024,
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: "0",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: "echo",
+          LC_ALL: "C",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
       },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    );
   } catch (err) {
     const e = err as NodeJS.ErrnoException & {
       stderr?: string | Buffer;
@@ -63,12 +78,14 @@ function runGit(cfg: ServerConfig, args: string[]): string {
     if (e.killed || e.signal === "SIGTERM") {
       throw new ToolError("E_GIT_UNAVAILABLE", "git command timed out after 5s");
     }
-    const stderr = typeof e.stderr === "string" ? e.stderr.trim() : "";
+    const stderr = typeof e.stderr === "string" ? e.stderr : "";
     if (/not a git repository/i.test(stderr)) {
       throw new ToolError("E_NOT_A_REPO", "root is not inside a git repository");
     }
-    const firstLine = stderr.split("\n")[0] ?? "";
-    throw new ToolError("E_GIT_UNAVAILABLE", firstLine || "git command failed");
+    if (/permission denied/i.test(stderr)) {
+      throw new ToolError("E_PERMISSION", "permission denied while reading git metadata");
+    }
+    throw new ToolError("E_GIT_UNAVAILABLE", `git ${args[0] ?? "command"} failed without usable output`);
   }
 }
 
@@ -106,7 +123,7 @@ function readBranch(cfg: ServerConfig): string | null {
   }
   try {
     const name = runGit(cfg, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
-    return name === "" ? null : name;
+    return name === "" || name === "HEAD" ? null : name;
   } catch {
     return null;
   }
@@ -124,19 +141,21 @@ function readHead(cfg: ServerConfig): GitCommit | null {
 function readChangedFiles(cfg: ServerConfig): ChangedFile[] {
   let out: string;
   try {
-    out = runGit(cfg, ["status", "--porcelain"]);
+    out = runGit(cfg, ["status", "--porcelain", "-z"]);
   } catch {
     return [];
   }
+  const records = out.split("\0");
   const files: ChangedFile[] = [];
-  for (const line of out.split("\n")) {
-    if (line.trim() === "") continue;
-    const rawStatus = line.slice(0, 2).trim();
-    let path = line.slice(3).trim();
-    const arrow = path.indexOf(" -> ");
-    if (arrow !== -1) path = path.slice(arrow + 4);
-    if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i] as string;
+    if (record === "") continue;
+    const rawStatus = record.slice(0, 2).trim();
+    const path = record.slice(3);
+    if (path === "") continue;
     files.push({ status: rawStatus === "" ? "??" : rawStatus, path });
+    // Rename/copy entries are followed by a second NUL-terminated record with the old path.
+    if (rawStatus.includes("R") || rawStatus.includes("C")) i++;
   }
   return files;
 }
@@ -205,4 +224,27 @@ export function gitInfo(
       return { section, branch, current: branch, branches };
     }
   }
+}
+
+/** Trim the list field (setting truncated=true) until pretty JSON fits maxOutputBytes. */
+export function enforceGitBudget(cfg: ServerConfig, payload: GitInfoResult): GitInfoResult {
+  const fits = (candidate: GitInfoResult): boolean =>
+    Buffer.byteLength(JSON.stringify(candidate, null, 2), "utf8") <= cfg.maxOutputBytes;
+
+  if (fits(payload)) return payload;
+
+  let current: GitInfoResult = { ...payload, truncated: true };
+  const listKeys = ["changedFiles", "commits", "branches"] as const;
+  for (const key of listKeys) {
+    const value = current[key];
+    if (value !== undefined) {
+      let items = [...value];
+      while (items.length > 0 && !fits({ ...current, [key]: items })) {
+        items = items.slice(0, -1);
+      }
+      current = { ...current, [key]: items };
+      break;
+    }
+  }
+  return current;
 }

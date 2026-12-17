@@ -25,10 +25,11 @@ MCP surface:
 - **3 prompts** — `explain-repo`, `review-change`, `summarize-eval`
 - **Hard safety boundaries** — root jail (including symlink escapes), static ignore list,
   binary/size limits, allowlisted git subcommands, per-call output budget
-- **Real tests** — 55 Vitest tests (unit + an end-to-end test that spawns the built
+- **Real tests** — 65 Vitest tests (unit + an end-to-end test that spawns the built
   server over stdio with the official SDK client)
-- **Working example client** — `examples/client.ts` spawns the server, calls everything,
-  and writes a real transcript to [`demo/transcript.md`](demo/transcript.md)
+- **Working example client** — `examples/client.ts` spawns the server, calls every tool and
+  prompt, reads `repo://summary`, `repo://readme` and the file template, and writes a real
+  transcript to [`demo/transcript.md`](demo/transcript.md)
 
 ## Architecture
 
@@ -45,7 +46,7 @@ flowchart LR
     end
     W["walk/search<br/>literal content · path · glob"]
     F["file reader<br/>line ranges ≤ 400 lines"]
-    GIT["git allowlist<br/>rev-parse · log · status · branch · for-each-ref"]
+    GIT["git allowlist<br/>rev-parse · log · status · symbolic-ref · for-each-ref"]
     M["metrics parser<br/>JSON only, no execution"]
 
     C -->|"stdio"| S
@@ -94,8 +95,8 @@ Every tool declares `readOnlyHint: true` and returns JSON in both `content[0].te
 
 Errors are returned as MCP tool errors (`isError: true`) with a short code prefix:
 `E_OUTSIDE_ROOT`, `E_NOT_FOUND`, `E_BINARY`, `E_TOO_LARGE`, `E_BAD_INPUT`,
-`E_GIT_UNAVAILABLE`, `E_NOT_A_REPO`, `E_INTERNAL`. No stack traces and no host absolute
-paths are returned.
+`E_PERMISSION`, `E_GIT_UNAVAILABLE`, `E_NOT_A_REPO`, `E_INTERNAL`. No stack traces and no
+host absolute paths are returned.
 
 ### Resources
 
@@ -122,7 +123,7 @@ and `git` on `PATH` for the `git_info` tool (other tools work without git).
 ```bash
 npm ci            # installs dependencies and runs prepare -> build
 npm run typecheck # tsc --noEmit
-npm test          # builds, then runs 55 Vitest tests incl. a real stdio MCP client
+npm test          # builds, then runs 65 Vitest tests incl. a real stdio MCP client
 npm run demo      # builds, runs examples/client.ts, writes demo/transcript.md
 ```
 
@@ -208,8 +209,8 @@ root; start several instances for several repositories.
 [`examples/client.ts`](examples/client.ts) is a runnable MCP client using the official SDK
 `Client` and `StdioClientTransport`. It spawns the built server, lists the surface, calls
 all four tools (including a deliberately escaping `read_file` call that must fail), reads
-resources and the file template, fetches all three prompts, and prints a markdown
-transcript.
+the `repo://summary`, `repo://readme` and `repo://file/src/index.ts` resources, fetches
+all three prompts, and prints a markdown transcript.
 
 ```bash
 npm run demo
@@ -242,11 +243,11 @@ E_OUTSIDE_ROOT: path escapes repository root: ../etc/passwd
 
 | Test file | Covers |
 | --- | --- |
-| `tests/safety.test.ts` | root jail (`..`, absolute paths, symlink escape), binary sniffing, UTF-8 truncation, config parsing |
-| `tests/walk.test.ts` | ignore list, symlink skipping, glob matching, content/path search, truncation, binary skipping |
-| `tests/files.test.ts` | line ranges, 400-line cap, byte budget clipping, empty/binary/oversized/directory/missing files |
-| `tests/git.test.ts` | real throwaway git repos: clean summary, modified/untracked status, log limit, branches, empty repo, non-repo error |
-| `tests/metrics.test.ts` | dotted flattening, array/`{metrics}` formats, filtering, limits, invalid JSON, traversal |
+| `tests/safety.test.ts` | root jail (`..`, absolute paths, symlink escape), binary sniffing, UTF-8 truncation, sanitized error results, config parsing |
+| `tests/walk.test.ts` | ignore list, symlink skipping, glob matching (incl. non-backtracking globstars), content/path search, truncation, binary skipping |
+| `tests/files.test.ts` | line ranges, 400-line cap, JSON-escaped byte budget, permission errors (`E_PERMISSION`, no host path), empty/binary/oversized/directory/missing files |
+| `tests/git.test.ts` | real throwaway git repos: summary, status, log limit, branches, empty repo, non-repo, `core.fsmonitor` disabled, arrow-named files, detached HEAD, budget trimming |
+| `tests/metrics.test.ts` | dotted flattening (objects and indexed arrays), array/`{metrics}` formats, filtering, limits, invalid JSON, traversal, budget trimming |
 | `tests/integration.test.ts` | spawns `dist/index.js` over stdio with the SDK client; verifies tools, resources, template, prompts and real calls |
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `typecheck`, `build`,
@@ -264,20 +265,28 @@ pull request.
   `.venv`, `venv`, `__pycache__`, `.cache`, `.turbo`, `.worktrees` are skipped. This is
   intentionally simple and does not parse `.gitignore`; add project-specific ignores only
   by changing the code.
-- **Size caps.** Files over 1 MiB are skipped in search; files over 2 MiB are refused by
-  `read_file`; content search ignores binary files (NUL byte in the first 8 KiB); reads are
-  capped at 400 lines and the per-call JSON output budget (`--max-bytes`, default 32 KiB)
-  trims results with `truncated: true`.
-- **Git allowlist.** Only `rev-parse`, `log`, `status`, `symbolic-ref`, `rev-list` and
-  `for-each-ref` are invoked through `execFileSync` argument arrays (no shell), with
-  `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0` and a 5 s timeout.
-  There is no `fetch`, `pull`, `checkout` or remote access. If `--root` is a subdirectory
-  of a larger repository, git metadata describes the enclosing repository.
+- **Size caps and output budget.** Files over 1 MiB are skipped in search; files over 2 MiB
+  are refused by `read_file`; content search ignores binary files (NUL byte in the first
+  8 KiB); reads are capped at 400 lines. The per-call byte budget (`--max-bytes`, default
+  32 KiB) is enforced on the serialized JSON response including string escaping: list
+  fields (`matches`, `commits`, `changedFiles`, `branches`, `metrics`, `byExtension`) and
+  `read_file` content are trimmed with `truncated: true`.
+- **Git allowlist and hardening.** Only `rev-parse`, `log`, `status`, `symbolic-ref`,
+  `rev-list` and `for-each-ref` are invoked through `execFileSync` argument arrays (no
+  shell), with `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, `GIT_OPTIONAL_LOCKS=0`,
+  `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=echo` and a 5 s timeout. Repository-controlled
+  `core.fsmonitor` commands are therefore not executed. There is no `fetch`, `pull`,
+  `checkout` or remote access. If `--root` is a subdirectory of a larger repository, git
+  metadata describes the enclosing repository. Error messages from git are reduced to
+  codes and generic text rather than raw stderr.
 - **Search is literal.** `search_files` does substring matching, not regex or semantic
-  search. Returned `text` is trimmed and clipped to 240 characters per line.
+  search. Globs support `*`, `**` and `?` with a memoized segment matcher (no regex
+  backtracking). Returned `text` is trimmed and clipped to 240 characters per line.
 - **Metrics are data, not code.** `eval_metrics` only parses JSON; it never executes a
   report or a script. Only finite numbers become metrics; strings such as `run_id` are
   ignored (except in `{metrics: [...]}` entries where `name`/`value`/`unit` are read).
+  Arrays of numbers or objects are flattened with index segments such as
+  `results.0.accuracy`.
 - **Trust boundary.** This is a local stdio server: anything that can spawn it can read
   files under the configured root. There is no authentication, sandboxing or multi-root
   isolation. Do not point it at directories you would not let the MCP client read.
