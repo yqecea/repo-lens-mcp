@@ -1,0 +1,7 @@
+{
+  "metrics": [
+    { "name": "precision", "value": 0.8 },
+    { "name": "recall", "value": 0.6, "unit": "ratio" }
+  ],
+  "run_id": "sample-run"
+}

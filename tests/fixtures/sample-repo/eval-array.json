@@ -1,0 +1,4 @@
+[
+  { "name": "pass_rate", "value": 0.75, "unit": "ratio" },
+  { "name": "cases", "value": 12 }
+]

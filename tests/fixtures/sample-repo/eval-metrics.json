@@ -1,0 +1,11 @@
+{
+  "accuracy": 0.91,
+  "latency_ms": 120,
+  "retrieval": {
+    "recall_at_5": 0.86,
+    "mrr": 0.71
+  },
+  "baseline": {
+    "accuracy": 0.72
+  }
+}
